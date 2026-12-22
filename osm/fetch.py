@@ -1,25 +1,65 @@
-import requests,time,math,sys,os
-LAT0,LON0=59.9375,31.03; H=7680+150
-kx=111320*math.cos(math.radians(LAT0)); ky=111400
-S=LAT0-H/ky; N=LAT0+H/ky; W=LON0-H/kx; E=LON0+H/kx
-print(S,W,N,E)
-n=3
-for r in range(n):
-    for c in range(n):
-        f=f'q_{r}_{c}.json'
-        if os.path.exists(f) and os.path.getsize(f)>1000: continue
-        b=f"{S+(N-S)*r/n:.6f},{W+(E-W)*c/n:.6f},{S+(N-S)*(r+1)/n:.6f},{W+(E-W)*(c+1)/n:.6f}"
-        q=f"""[out:json][timeout:170][maxsize:1000000000][bbox:{b}];
-(way[building];way[highway];way[railway];way[waterway];way[natural];way[landuse];way[leisure];way[barrier];way[power];way[man_made];way[amenity];way[historic];way[aeroway];way[military];way[place];
-rel[type=multipolygon];rel[building];
-node[place];node[natural=tree];node[power=tower];node[power=pole];node[highway=bus_stop];node[historic];node[man_made];node[amenity];node[railway];node[shop];node[tourism];);
-out body geom qt;"""
-        for a in range(6):
+"""Fetch extended OSM data for the whole 15.36 km map window in small tiles."""
+import requests, time, math, os, json, sys
+
+LAT0, LON0 = 59.9375, 31.03
+H = 7680 + 150
+kx = 111320 * math.cos(math.radians(LAT0)); ky = 111400
+S, NORTH = LAT0 - H / ky, LAT0 + H / ky
+W, E = LON0 - H / kx, LON0 + H / kx
+GRID = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+
+TAGS = """way[building];way[highway];way[railway];way[waterway];way[natural];
+way[landuse];way[leisure];way[barrier];way[power];way[man_made];way[amenity];
+way[historic];way[military];way[place];
+rel[type=multipolygon];
+node[place];node[natural=tree];node[power=tower];node[power=pole];
+node[historic];node[man_made];node[amenity];node[railway];node[shop]"""
+
+ENDPOINTS = [
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+]
+
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+done = fail = 0
+for r in range(GRID):
+    for c in range(GRID):
+        f = f'tile_{r}_{c}.json'
+        if os.path.exists(f):
             try:
-                t=time.time(); x=requests.post('https://overpass-api.de/api/interpreter',data={'data':q},headers={'User-Agent':'shlisselburg-map-builder/1.0','Accept':'*/*'},timeout=240)
-                if x.status_code==200 and x.text.lstrip().startswith('{'):
-                    open(f,'wb').write(x.content); print(f,len(x.content),round(time.time()-t,1),flush=True); break
-                print(f,'status',x.status_code,flush=True)
-            except Exception as e: print(f,'err',type(e).__name__,flush=True)
-            time.sleep(15+10*a)
-        time.sleep(3)
+                json.load(open(f)); done += 1; continue
+            except Exception:
+                os.remove(f)
+        lat1 = S + (NORTH - S) * r / GRID; lat2 = S + (NORTH - S) * (r + 1) / GRID
+        lon1 = W + (E - W) * c / GRID; lon2 = W + (E - W) * (c + 1) / GRID
+        bbox = f"{lat1:.6f},{lon1:.6f},{lat2:.6f},{lon2:.6f}"
+        q = f"[out:json][timeout:150][maxsize:500000000][bbox:{bbox}];({TAGS};);out body geom qt;"
+        ok = False
+        for a in range(12):
+            ep = ENDPOINTS[a % len(ENDPOINTS)]
+            try:
+                t = time.time()
+                x = requests.post(ep, data={'data': q},
+                                  headers={'User-Agent': 'shlisselburg-map-builder/1.0',
+                                           'Accept': '*/*'}, timeout=200)
+                if x.status_code == 200 and x.text.lstrip().startswith('{'):
+                    json.loads(x.text)          # validate
+                    open(f, 'wb').write(x.content)
+                    print(f, len(x.content), round(time.time() - t, 1),
+                          ep.split('/')[2], flush=True)
+                    ok = True; break
+                print(f, 'status', x.status_code, ep.split('/')[2],
+                      'retry', a, flush=True)
+            except Exception as e:
+                print(f, 'err', type(e).__name__, ep.split('/')[2],
+                      'retry', a, flush=True)
+            time.sleep(10 + 6 * a)
+        if ok:
+            done += 1
+        else:
+            fail += 1
+            print(f, 'FAILED', flush=True)
+        time.sleep(4)
+print('ALL DONE ok=', done, 'fail=', fail, flush=True)
