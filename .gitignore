@@ -1,0 +1,10 @@
+ref/
+ref2/
+ref3/
+tmlsrc/
+osm/*.json
+*.tif
+*.npy
+*.gz
+catalog_raw.json
+__pycache__/
