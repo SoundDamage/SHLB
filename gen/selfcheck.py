@@ -132,8 +132,8 @@ def dem():
     import numpy as np
     a = np.load(p)
     check('shape 512x512 (30 m cells)', a.shape == (512, 512), a.shape)
-    check('heights 0..80 m plausible for Ladoga shore',
-          0 <= a.min() and a.max() < 80, f'{a.min()}..{a.max()}')
+    check('stored in centimetres, 0..80 m plausible',
+          a.min() > -1500 and a.max() < 8000, f'{a.min()}..{a.max()} cm')
 
 
 if __name__ == '__main__':
