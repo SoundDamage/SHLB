@@ -18,7 +18,8 @@ def load(path):
 
 
 def main():
-    files = sorted(glob.glob(os.path.join(ROOT, 'osm', 'tile_*.json')))
+    files = sorted(glob.glob(os.path.join(ROOT, 'osm', 'tile_*.json.gz'))
+                   or glob.glob(os.path.join(ROOT, 'osm', 'tile_*.json')))
     town = os.path.join(ROOT, 'osm.json.gz')
     missing = [f for f in files if os.path.getsize(f) < 100]
     if missing:
@@ -27,7 +28,8 @@ def main():
     by_id = {}
     n_nodes = 0
     for path in files:
-        with open(path, encoding='utf-8') as f:
+        op = gzip.open if path.endswith('.gz') else open
+        with op(path, 'rt', encoding='utf-8') as f:
             els = json.load(f)['elements']
         for e in els:
             key = (e['type'], e['id'])

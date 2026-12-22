@@ -27,9 +27,16 @@ done = fail = 0
 for r in range(GRID):
     for c in range(GRID):
         f = f'tile_{r}_{c}.json'
+        if os.path.exists(f + '.gz'):
+            done += 1; continue
         if os.path.exists(f):
             try:
-                json.load(open(f)); done += 1; continue
+                json.load(open(f))
+                import gzip as _gz, shutil as _sh
+                with _gz.open(f + '.gz', 'wb') as fo, open(f, 'rb') as fi:
+                    _sh.copyfileobj(fi, fo)
+                os.remove(f)
+                done += 1; continue
             except Exception:
                 os.remove(f)
         lat1 = S + (NORTH - S) * r / GRID; lat2 = S + (NORTH - S) * (r + 1) / GRID
@@ -46,8 +53,10 @@ for r in range(GRID):
                                            'Accept': '*/*'}, timeout=200)
                 if x.status_code == 200 and x.text.lstrip().startswith('{'):
                     json.loads(x.text)          # validate
-                    open(f, 'wb').write(x.content)
-                    print(f, len(x.content), round(time.time() - t, 1),
+                    import gzip as _gz
+                    with _gz.open(f + '.gz', 'wb') as fo:
+                        fo.write(x.content)
+                    print(f + '.gz', len(x.content), round(time.time() - t, 1),
                           ep.split('/')[2], flush=True)
                     ok = True; break
                 print(f, 'status', x.status_code, ep.split('/')[2],

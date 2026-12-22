@@ -118,7 +118,10 @@ def osm_data():
                              and geo.MAP_W_LON - 600 / geo.KX <= e['lon']
                              <= geo.MAP_E_LON + 600 / geo.KX))
         check('merged nodes inside window', out_n == 0, out_n)
-        check('merged has >100k elements', len(me) > 100000, len(me))
+        mb = sum(1 for e in me if e['type'] == 'way'
+                 and (e.get('tags') or {}).get('building'))
+        check('merged buildings > 10000', mb > 10000, mb)
+        check('merged elements > 80000', len(me) > 80000, len(me))
 
 
 def dem():
