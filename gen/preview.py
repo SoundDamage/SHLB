@@ -83,6 +83,10 @@ def water_masks(dem_up):
     return (var < 0.15 ** 2) & (mean <= 4.6)
 
 
+# Ладожский мост через Неву (трасса «Кола», мемориал «Прорыв»)
+BRIDGE_LAT, BRIDGE_LON = 59.90781168260869, 30.98751775217391
+
+
 def island_ring_mask():
     clat, clon = 59.947, 31.042
     cx, cz = geo.latlon_to_xz(clat, clon)
@@ -91,6 +95,11 @@ def island_ring_mask():
     th = np.arctan2(Z - cz, X - cx)
     rlim = (5800 + 500 * np.sin(2 * th + 0.7) + 300 * np.sin(3 * th - 1.1)
             + 400 * np.sin(5 * th + 2.0) + 250 * np.sin(7 * th - 0.5))
+    # локальная выпуклость к Ладожскому мосту: берём участок с запасом
+    bx, bz = geo.latlon_to_xz(BRIDGE_LAT, BRIDGE_LON)
+    th0 = math.atan2(bz - cz, bx - cx)
+    dth = np.arctan2(np.sin(th - th0), np.cos(th - th0))
+    rlim = rlim + 1700 * np.exp(-(dth / 0.60) ** 2)
     return np.hypot(X - cx, Z - cz) < rlim
 
 
@@ -205,6 +214,7 @@ def main():
     dr.rectangle([0, 0, W - 1, W - 1], outline=(255, 255, 255), width=2)
 
     marks = [
+        (412960821, 'Ладожский мост', (8, -6)),
         (4580733, 'Орехов остров', (8, -24)),
         (1732012, 'крепость Орешек', (8, -8)),
         (647858665, 'больница', (8, -22)),
