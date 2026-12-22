@@ -40,6 +40,18 @@ def main():
     for e in els_t:
         by_id[(e['type'], e['id'])] = e
 
+    # the town extract's node query had no bbox: drop everything abroad
+    import geo
+    lo_lat, hi_lat = geo.MAP_W_LAT - 500 / geo.KY, geo.MAP_N_LAT + 500 / geo.KY
+    lo_lon, hi_lon = geo.MAP_W_LON - 500 / geo.KX, geo.MAP_E_LON + 500 / geo.KX
+    dropped = 0
+    for key in [k for k, e in by_id.items() if e['type'] == 'node']:
+        e = by_id[key]
+        if not (lo_lat <= e['lat'] <= hi_lat and lo_lon <= e['lon'] <= hi_lon):
+            del by_id[key]
+            dropped += 1
+    print(f'dropped {dropped} foreign nodes')
+
     # resolve node refs for ways/relations that carry `nodes` (town file style)
     nodes = {e['id']: (e['lon'], e['lat']) for e in by_id.values()
              if e['type'] == 'node'}
