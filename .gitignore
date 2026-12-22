@@ -3,8 +3,8 @@ ref2/
 ref3/
 tmlsrc/
 osm/*.json
+osm/*.gz
 *.tif
 *.npy
-*.gz
 catalog_raw.json
 __pycache__/
