@@ -218,18 +218,16 @@ def main():
     img = blend((240, 185, 120), m_bld, 0.95)
 
     if island:
-        inside = island_ring_mask()
-        flat_water = water_masks(dem_up)
-        # land inside the ring, excluding OSM water and flat water
-        wmask = np.asarray(m_water) > 127
-        land = inside & (~wmask) & (~flat_water)
-        # море: всё вне острова + плоская вода без OSM-полигона (озеро/устья),
-        # реки с полигоном внутри остаются синими
-        sea = (~inside) | (inside & flat_water & (~wmask))
+        import island as isl
+        raw = np.load(os.path.join(ROOT, 'dem15360.npy')).astype(np.float32) / 100.0
+        land, inland, sea, cand = isl.masks(1536, raw)
         a = sea.astype(np.float32)[..., None] * 0.88
         arr = np.asarray(img).astype(np.float32)
         arr = arr * (1 - a) + np.array([26, 62, 118], np.float32) * a
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+        # внутриостровная вода без OSM-полигона (разрывы Ладоги/каналов)
+        gap = inland & ~(np.asarray(m_water) > 127)
+        img = blend((70, 130, 200), Image.fromarray((gap * 255).astype(np.uint8)), 0.55)
 
     # --- overlays ---
     dr = ImageDraw.Draw(img)
@@ -295,6 +293,12 @@ def main():
     dr.rectangle([20, W - 40, 20 + sb // 2, W - 32], fill=(0, 0, 0))
     dr.text((20 + sb + 8, W - 44), '1 км', font=f, fill=(255, 255, 255),
             stroke_width=2, stroke_fill=(0, 0, 0))
+
+    # где стоит здание — там не вода (грубые полигоны не заходят в город)
+    import island as _isl
+    _b = _isl.building_mask(W)
+    _w = (np.asarray(m_water) > 127) & ~_b
+    m_water = Image.fromarray((_w * 255).astype(np.uint8))
 
     print(f'satellite filter: skipped {skipped[0]} dry/land water polygons')
     out = os.path.join(ROOT, 'data',

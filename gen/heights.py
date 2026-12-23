@@ -12,7 +12,7 @@ Pipeline:
 
 Outputs: data/heightmap.npy (float32, metres), data/preview_heights.png
 """
-import json, gzip, os, sys, math
+import os, sys, math
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import (median_filter, percentile_filter, gaussian_filter,
@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import geo
+import island
 
 N = 2049                 # vertices per side (2048 cells x 7.5 m)
 INLAND_SURFACE = 3.2     # water surface of Neva/lakes/canals, m
@@ -53,105 +54,40 @@ def ring_mask(res):
     return np.hypot(X - cx, Z - cz) < rlim
 
 
-# ---------------------------------------------------------------- OSM masks
-def osm_masks(res=1536):
-    """water (satellite-filtered), buildings, wood coverage at res x res."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('pv', os.path.join(HERE, 'preview.py'))
-    pv = importlib.util.module_from_spec(spec)
-    argv0, sys.argv = sys.argv, ['x']
-    spec.loader.exec_module(pv)
-    sys.argv = argv0
-    _, _, era = pv.base_image()
-
-    step = geo.SIZE / res
-    def to_px(g):
-        return [((p['lon'] - geo.MAP_W_LON) * geo.KX / step,
-                 (geo.MAP_N_LAT - p['lat']) * geo.KY / step) for p in g]
-
-    def draw(mask, pts):
-        ImageDraw.Draw(mask).polygon(pts, fill=255)
-
-    m_w = Image.new('L', (res, res), 0)
-    m_b = Image.new('L', (res, res), 0)
-    m_wood = Image.new('L', (res, res), 0)
-
-    def bright(pts):
-        mm = Image.new('L', (res, res), 0)
-        draw(mm, pts)
-        ys, xs = np.nonzero(np.asarray(mm) > 127)
-        if xs.size < 15:
-            return 0.0
-        # era is at 1536; map coordinates over
-        ex = np.clip((xs * 1536 // res) * (era.shape[1] // 1536), 0, era.shape[1] - 1)
-        ey = np.clip((ys * 1536 // res) * (era.shape[0] // 1536), 0, era.shape[0] - 1)
-        return float(era[ey, ex].mean())
-
-    els = json.load(gzip.open(os.path.join(ROOT, 'data', 'osm_merged.json.gz'),
-                              'rt', encoding='utf-8'))['elements']
-    for e in els:
-        t = e.get('tags') or {}
-        if e['type'] == 'way' and 'geometry' in e:
-            g = e['geometry']
-            closed = len(g) > 2 and g[0] == g[-1]
-            if not closed:
-                continue
-            p = to_px(g)
-            if t.get('building') or t.get('building:part'):
-                draw(m_b, p)
-            if t.get('natural') in ('wood',) or t.get('landuse') in ('forest',):
-                draw(m_wood, p)
-            if (t.get('natural') in ('water', 'bay')
-                    or t.get('waterway') == 'riverbank'):
-                if bright(p) <= 105:
-                    draw(m_w, p)
-        elif e['type'] == 'relation' and t.get('natural') == 'water':
-            for mem in e.get('members', []):
-                g = mem.get('geometry')
-                if g and len(g) > 3:
-                    p = to_px(g)
-                    if bright(p) <= 105:
-                        draw(m_w, p)
-        elif e['type'] == 'relation':
-            t2 = t
-            if t2.get('type') == 'multipolygon':
-                if t2.get('natural') == 'wood' or t2.get('landuse') == 'forest':
-                    for mem in e.get('members', []):
-                        g = mem.get('geometry')
-                        if g and len(g) > 3 and g[0] == g[-1]:
-                            draw(m_wood, to_px(g))
-                if t2.get('building'):
-                    for mem in e.get('members', []):
-                        g = mem.get('geometry')
-                        if g and len(g) > 3 and g[0] == g[-1]:
-                            draw(m_b, to_px(g))
-    return (np.asarray(m_w) > 127, np.asarray(m_b) > 127,
-            np.asarray(m_wood) > 127)
-
-
-def flat_water(dem_m, res=1536):
-    du = np.asarray(Image.fromarray(dem_m.astype(np.float32), mode='F')
-                    .resize((res, res), Image.BILINEAR)).astype(np.float32)
-    k = np.ones(5) / 5
-    du = np.apply_along_axis(lambda r: np.convolve(r, k, 'same'), 0, du)
-    du = np.apply_along_axis(lambda r: np.convolve(r, k, 'same'), 1, du)
-    from scipy.ndimage import uniform_filter
-    mean = uniform_filter(du, 7)
-    mean2 = uniform_filter(du * du, 7)
-    return (np.clip(mean2 - mean * mean, 0, None) < 0.15 ** 2) & (mean <= 4.6)
-
-
 def main():
     dem_cm = np.load(os.path.join(ROOT, 'dem15360.npy')).astype(np.float32)
     g = dem_cm / 100.0                       # 512x512, metres
+    raw = g.copy()                           # pre-cleaning, for water tests
     print(f'input DSM: {g.min():.2f}..{g.max():.2f} m')
 
-    m_w, m_b, m_wood = osm_masks(1536)
     # coverage at 512
+    import json, gzip
+    els = json.load(gzip.open(os.path.join(ROOT, 'data', 'osm_merged.json.gz'),
+                              'rt', encoding='utf-8'))['elements']
+    def raster(tags_pred, res=1536):
+        m = Image.new('L', (res, res), 0)
+        dr = ImageDraw.Draw(m)
+        step_ = geo.SIZE / res
+        def add(g):
+            if g and len(g) > 2 and g[0] == g[-1]:
+                dr.polygon([((p['lon'] - geo.MAP_W_LON) * geo.KX / step_,
+                             (geo.MAP_N_LAT - p['lat']) * geo.KY / step_)
+                            for p in g], fill=255)
+        for e in els:
+            t = e.get('tags') or {}
+            if e['type'] == 'way' and 'geometry' in e and tags_pred(t):
+                add(e['geometry'])
+            elif e['type'] == 'relation' and tags_pred(t):
+                for mem in e.get('members', []):
+                    if mem.get('type') == 'way':
+                        add(mem.get('geometry'))
+        return np.asarray(m) > 127
+    m_b = raster(lambda t: bool(t.get('building') or t.get('building:part')))
+    m_w = raster(lambda t: t.get('natural') == 'wood' or t.get('landuse') == 'forest')
     def cover(m):
         return np.asarray(Image.fromarray((m * 255).astype(np.uint8))
                           .resize((512, 512), Image.BOX)).astype(np.float32) / 255.0
-    cov_b, cov_w = cover(m_b), cover(m_wood)
+    cov_b, cov_w = cover(m_b), cover(m_w)
 
     # -- spike cleaning -----------------------------------------------------
     bmask = cov_b > 0.25
@@ -166,59 +102,51 @@ def main():
     print(f'cleaned:   {g.min():.2f}..{g.max():.2f} m; '
           f'buildings {int(bmask.sum())} cells, forest {int(fmask.sum())} cells')
 
-    # -- water masks at 1536, flat water from cleaned DSM -------------------
-    wmask15 = m_w | flat_water(g, 1536)
+    # -- island shape + water (shared with preview; RAW dem for water tests)
+    cand = island.land_candidate(N)
+    water = island.water_all(N, raw)
+    inland_water = cand & water
+    land = cand & ~water
+    sea_mask = ~cand
 
     # -- upsample vertices 513 -> 2049 (exact x4) ---------------------------
     V = np.pad(g, 1, mode='edge')             # 513 vertices @30 m
-    src = np.arange(N) / 4.0                  # 0..512
-    H = map_coordinates(V, np.meshgrid(src, src, indexing='ij'),
+    srcg = np.arange(N) / 4.0                 # 0..512
+    H = map_coordinates(V, np.meshgrid(srcg, srcg, indexing='ij'),
                         order=3, mode='nearest')
 
-    # -- ring / sea / shore -------------------------------------------------
-    ring = ring_mask(N)
-    dist_out = distance_transform_edt(~ring) * (geo.SIZE / (N - 1))
-    dist_in = distance_transform_edt(ring) * (geo.SIZE / (N - 1))
+    # -- sea depth by distance from the island ------------------------------
+    step_m = geo.SIZE / (N - 1)
+    dist_out = distance_transform_edt(sea_mask) * step_m
     t = np.clip(dist_out / 1200.0, 0, 1)
     smooth = t * t * (3 - 2 * t)
-    sea = -(1.0 + 7.0 * smooth)
-    H = np.where(ring, H, sea)
+    H = np.where(sea_mask, -(1.0 + 7.0 * smooth), H)
 
-    # inland water beds
-    w2049 = np.asarray(Image.fromarray((wmask15 * 255).astype(np.uint8))
-                       .resize((N, N), Image.NEAREST)) > 127
-    inland_water = ring & w2049
+    # inland water beds (only true water -- the town is never touched)
     H = np.where(inland_water, np.clip(H, -2.5, INLAND_SURFACE - 1.2), H)
 
-    # land floor + shore shave (beach to the ocean plane at 0 m)
-    land = ring & (~w2049)
+    # land floor + gentle beach only on the OUTER island coast
     H = np.where(land, np.maximum(H, LAND_FLOOR), H)
+    dist_in = distance_transform_edt(cand) * step_m
     beach = land & (dist_in < 115)
     H = np.where(beach, np.minimum(H, 0.2 + 0.030 * dist_in), H)
 
     # ---------------------------------------------------------------- checks
     assert np.isfinite(H).all(), 'NaN/inf in heightmap'
-    sea_h = H[~ring]
+    sea_h = H[sea_mask]
     land_h = H[land]
     print(f'sea:  {sea_h.min():.2f}..{sea_h.max():.2f} m '
           f'(expect -8..~0), land: {land_h.min():.1f}..{land_h.max():.1f} m')
     assert sea_h.min() <= -6.5, 'sea too shallow'
     assert land_h.min() >= 0.15, 'land floods below beach level'
-    # town sample: median of land vertices within 250 m of the centre
-    x0, z0 = geo.latlon_to_xz(59.947, 31.042)
-    step = geo.SIZE / (N - 1)
-    ii, jj = np.mgrid[0:N, 0:N]
-    dx = jj * step - x0; dz = ii * step - z0
-    near = (dx * dx + dz * dz) < 250 ** 2
-    sel = near & land
-    town = float(np.median(H[sel]))
-    print(f'town median land height: {town:.1f} m over {int(sel.sum())} vertices '
-          f'(real ~4..12)')
-    assert 3.4 <= town <= 16.0, 'town height implausible'
-    # dry-lake check: no land left over open water inside the ring
-    lake_probe = ring & w2049
-    print(f'inland water vertices: {int(lake_probe.sum())} '
-          f'({100*lake_probe.sum()/ring.sum():.1f}% of island)')
+    # regression guard: NO building may sit below the inland water surface
+    bsel = island.building_mask(N) & cand
+    drowned = float((H[bsel] < INLAND_SURFACE).mean())
+    print(f'buildings below water level: {100*drowned:.2f}% '
+          f'of {int(bsel.sum())} building vertices (was 5.15% classified water)')
+    assert drowned < 0.01, 'buildings flooded again!'
+    print(f'inland water vertices: {int(inland_water.sum())} '
+          f'({100*inland_water.sum()/cand.sum():.1f}% of island)')
     # lake inside ring sample (59.98, 31.135 -> inside ring? NE lobe)
     x, z = geo.latlon_to_xz(59.965, 31.10)
     li, lj = int(z / (geo.SIZE / (N - 1))), int(x / (geo.SIZE / (N - 1)))
@@ -249,9 +177,9 @@ def main():
     img[deep] = np.stack([30 + 20 * (1 - d[deep]),
                           70 + 40 * (1 - d[deep]),
                           130 + 60 * (1 - d[deep])], -1)
-    water15 = np.asarray(Image.fromarray((wmask15 * 255).astype(np.uint8))
+    water15 = np.asarray(Image.fromarray(((inland_water | sea_mask) * 255).astype(np.uint8))
                          .resize((Wp, Wp), Image.NEAREST)) > 127
-    inland = np.asarray(Image.fromarray(((ring & w2049) * 255).astype(np.uint8))
+    inland = np.asarray(Image.fromarray((inland_water * 255).astype(np.uint8))
                         .resize((Wp, Wp), Image.NEAREST)) > 127
     img[water15 & ~deep] = (70, 130, 200)
     img[water15 & deep] = (45, 95, 165)
@@ -259,7 +187,7 @@ def main():
     out = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
     dr = ImageDraw.Draw(out)
     # ring outline
-    ring15 = np.asarray(Image.fromarray((ring * 255).astype(np.uint8))
+    ring15 = np.asarray(Image.fromarray((cand * 255).astype(np.uint8))
                         .resize((Wp, Wp), Image.NEAREST)) > 127
     edge = ring15 & ~np.roll(ring15, 1, 0) | ring15 & ~np.roll(ring15, 1, 1)
     for idx in zip(*np.nonzero(edge)):
