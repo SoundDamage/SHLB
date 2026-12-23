@@ -37,8 +37,8 @@ def main():
                 n_nodes += 1
             by_id[key] = e          # tiles: first wins is fine, ids unique
 
-    # town file on top (fresher)
-    els_t = load(town)
+    # town file on top (fresher); optional -- merged output already exists
+    els_t = load(town) if os.path.exists(town) else []
     for e in els_t:
         by_id[(e['type'], e['id'])] = e
 

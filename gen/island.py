@@ -57,7 +57,7 @@ def _noise(res):
         im = Image.fromarray(((g + 1) * 127.5).astype(np.uint8))
         im = im.resize((res, res), Image.BICUBIC)
         return np.asarray(im).astype(np.float32) / 127.5 - 1.0
-    return 0.7 * octave(7) + 0.3 * octave(17)
+    return 0.85 * octave(7) + 0.15 * octave(17)
 
 
 def land_candidate(res, return_field=False):
@@ -72,29 +72,23 @@ def land_candidate(res, return_field=False):
         F += w * np.exp(-d2 / (2.0 * sig * sig))
     F *= (1.0 + NOISE_AMP * _noise(res))
     from scipy.ndimage import gaussian_filter
-    F = gaussian_filter(F, 2.0 * res / 1536.0)   # ~20 m: kill pixel stairs
+    F = gaussian_filter(F, 3.0 * res / 1536.0)   # ~30 m: smooth organic coast
     mask = F > THRESHOLD
     return (mask, F) if return_field else mask
 
 
 def osm_water(res):
-    """OSM water polygons at res, dropped when the satellite shows land."""
+    """OSM water polygons at res, kept only where the satellite cell is dark
+    (per-pixel waterline: quays, bridges and filled channels stay land)."""
     era = _era()
     step = geo.SIZE / res
+    # per-cell brightness at res
+    bright = np.asarray(Image.fromarray(era.mean(-1), mode='F')
+                        .resize((res, res), Image.BOX))
 
     def to_px(g):
         return [((p['lon'] - geo.MAP_W_LON) * geo.KX / step,
                  (geo.MAP_N_LAT - p['lat']) * geo.KY / step) for p in g]
-
-    def bright(pts):
-        mm = Image.new('L', (res, res), 0)
-        ImageDraw.Draw(mm).polygon(pts, fill=255)
-        ys, xs = np.nonzero(np.asarray(mm) > 127)
-        if xs.size < 15:
-            return 0.0
-        ex = np.clip(xs * era.shape[1] // res, 0, era.shape[1] - 1)
-        ey = np.clip(ys * era.shape[0] // res, 0, era.shape[0] - 1)
-        return float(era[ey, ex].mean())
 
     m = Image.new('L', (res, res), 0)
     dr = ImageDraw.Draw(m)
@@ -115,10 +109,9 @@ def osm_water(res):
                 if g and len(g) > 3:
                     polys.append(g)
         for g in polys:
-            p = to_px(g)
-            if bright(p) <= 105:
-                dr.polygon(p, fill=255)
-    return np.asarray(m) > 127
+            dr.polygon(to_px(g), fill=255)
+    drawn = np.asarray(m) > 127
+    return drawn & (bright <= 95.0)
 
 
 def dem_water(raw512, res):
@@ -128,14 +121,17 @@ def dem_water(raw512, res):
     era = _era()
     eb = np.asarray(Image.fromarray(era.mean(-1), mode='F')
                     .resize((512, 512), Image.BOX))
-    dark = eb < 80.0
     g = raw512.astype(np.float32)
     mean = uniform_filter(g, 7)
     mean2 = uniform_filter(g * g, 7)
     std = np.sqrt(np.clip(mean2 - mean * mean, 0, None))
-    lake = dark & (mean >= 3.40) & (mean <= 3.62) & (std < 0.08)
-    chan = dark & (mean <= 1.5) & (std < 0.6)
-    m512 = lake | chan
+    # very dark low cell = channel/open water (Neva surface sits at 3.00 m)
+    chan = (eb < 50.0) & (g <= 3.62)
+    # dead-flat 3.40-3.62 m band = open lake surface (gently sloping land
+    # always has larger window std; roads are excluded below)
+    lake = (mean >= 3.40) & (mean <= 3.62) & (std < 0.04) & (eb < 100.0)
+    deep = (g <= 1.5) & (eb < 80.0)
+    m512 = (chan | lake | deep) & ~road512(raw512)
     return np.asarray(Image.fromarray((m512 * 255).astype(np.uint8))
                       .resize((res, res), Image.NEAREST)) > 127
 
@@ -144,10 +140,9 @@ _BMASK = {}
 
 
 def building_mask(res):
-    """Dilated OSM building footprints: where a building stands, it is land."""
+    """OSM building footprints: where a building stands, it is land."""
     if res in _BMASK:
         return _BMASK[res]
-    from scipy.ndimage import binary_dilation
     step = geo.SIZE / res
     m = Image.new('L', (res, res), 0)
     dr = ImageDraw.Draw(m)
@@ -169,9 +164,35 @@ def building_mask(res):
                 if mem.get('type') == 'way':
                     add(mem.get('geometry'))
     b = np.asarray(m) > 127
-    b = binary_dilation(b, np.ones((3, 3), bool))
     _BMASK[res] = b
     return b
+
+
+_ROAD = {}
+
+
+def road512(raw512):
+    """Cells crossed by a highway/railway: those are never water (quays,
+    dark streets), while the raw DEM keeps bridges as land decks."""
+    if 512 in _ROAD:
+        return _ROAD[512]
+    step = geo.SIZE / 512
+    m = Image.new('L', (512, 512), 0)
+    dr = ImageDraw.Draw(m)
+    els = json.load(gzip.open(os.path.join(ROOT, 'data', 'osm_merged.json.gz'),
+                              'rt', encoding='utf-8'))['elements']
+    for e in els:
+        t = e.get('tags') or {}
+        if e['type'] == 'way' and 'geometry' in e and (
+                t.get('highway') or t.get('railway')):
+            p = [((q['lon'] - geo.MAP_W_LON) * geo.KX / step,
+                  (geo.MAP_N_LAT - q['lat']) * geo.KY / step)
+                 for q in e['geometry']]
+            if len(p) >= 2:
+                dr.line(p, fill=255, width=1, joint='curve')
+    r = np.asarray(m) > 127
+    _ROAD[512] = r
+    return r
 
 
 def water_all(res, raw512):

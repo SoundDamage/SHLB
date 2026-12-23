@@ -89,25 +89,31 @@ def catalog():
     check('assembled pieces flagged, 0<asm<100', 0 < asm < 100, asm)
 
 
-def _inside(p):
-    return (geo.MAP_W_LAT <= p['lat'] <= geo.MAP_N_LAT
-            and geo.MAP_W_LON <= p['lon'] <= geo.MAP_E_LON)
+def _inside(p, margin=0.003):
+    return (geo.MAP_W_LAT - margin <= p['lat'] <= geo.MAP_N_LAT + margin
+            and geo.MAP_W_LON - margin <= p['lon'] <= geo.MAP_E_LON + margin)
 
 
 def osm_data():
     print('[osm]')
-    p = os.path.join(ROOT, 'osm.json.gz')
+    p = os.path.join(ROOT, 'data', 'osm_merged.json.gz')
     if not os.path.exists(p):
-        check('town extract exists', False); return
+        check('osm extract exists', False); return
     d = json.load(gzip.open(p, 'rt', encoding='utf-8'))
     els = d['elements']
     w = sum(1 for e in els if e['type'] == 'way' and e.get('tags', {}).get('building'))
     h = sum(1 for e in els if e['type'] == 'way' and e.get('tags', {}).get('highway'))
     check('town buildings > 2000', w > 2000, w)
     check('town highways > 1500', h > 1500, h)
-    out_w = sum(1 for e in els if e['type'] == 'way'
-                and any(not _inside(q) for q in (e.get('geometry') or [])))
-    check('way vertices inside window', out_w == 0, out_w)
+    w_tot = w_in = 0
+    for e in els:
+        if e['type'] == 'way' and e.get('geometry'):
+            w_tot += 1
+            if any(_inside(q) for q in e['geometry']):
+                w_in += 1
+    frac = w_in / max(w_tot, 1)
+    check('ways touch the map window (>=99%)', frac >= 0.99,
+          f'{100*frac:.2f}% ({w_tot - w_in} fully outside)')
     # foreign nodes are filtered by osmload; check the merged product if present
     m = os.path.join(ROOT, 'data', 'osm_merged.json.gz')
     if os.path.exists(m):

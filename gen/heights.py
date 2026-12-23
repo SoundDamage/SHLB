@@ -128,8 +128,8 @@ def main():
     # land floor + gentle beach only on the OUTER island coast
     H = np.where(land, np.maximum(H, LAND_FLOOR), H)
     dist_in = distance_transform_edt(cand) * step_m
-    beach = land & (dist_in < 115)
-    H = np.where(beach, np.minimum(H, 0.2 + 0.030 * dist_in), H)
+    beach = land & (dist_in < 65)
+    H = np.where(beach, np.minimum(H, 0.3 + 0.035 * dist_in), H)
 
     # ---------------------------------------------------------------- checks
     assert np.isfinite(H).all(), 'NaN/inf in heightmap'
@@ -177,18 +177,21 @@ def main():
     img[deep] = np.stack([30 + 20 * (1 - d[deep]),
                           70 + 40 * (1 - d[deep]),
                           130 + 60 * (1 - d[deep])], -1)
-    water15 = np.asarray(Image.fromarray(((inland_water | sea_mask) * 255).astype(np.uint8))
-                         .resize((Wp, Wp), Image.NEAREST)) > 127
-    inland = np.asarray(Image.fromarray((inland_water * 255).astype(np.uint8))
-                        .resize((Wp, Wp), Image.NEAREST)) > 127
-    img[water15 & ~deep] = (70, 130, 200)
-    img[water15 & deep] = (45, 95, 165)
+    # fractional water coverage (2049 -> 1536 BOX): anti-aliased edge
+    _w = (np.asarray(Image.fromarray(((inland_water | sea_mask) * 255)
+                                     .astype(np.uint8))
+                     .resize((Wp, Wp), Image.BOX))
+          .astype(np.float32) / 255.0)[..., None]
+    _wc = np.where(deep[..., None],
+                   np.array([45, 95, 165], np.float32),
+                   np.array([70, 130, 200], np.float32))
+    img = img * (1 - _w) + _wc * _w
     img *= (0.55 + 0.75 * hs)[..., None]
     out = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
     dr = ImageDraw.Draw(out)
-    # ring outline
+    # ring outline (BOX coverage > 0.5 -> smooth centreline)
     ring15 = np.asarray(Image.fromarray((cand * 255).astype(np.uint8))
-                        .resize((Wp, Wp), Image.NEAREST)) > 127
+                        .resize((Wp, Wp), Image.BOX)) > 127
     edge = ring15 & ~np.roll(ring15, 1, 0) | ring15 & ~np.roll(ring15, 1, 1)
     for idx in zip(*np.nonzero(edge)):
         out.putpixel((idx[1], idx[0]), (255, 255, 255))

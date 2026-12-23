@@ -166,11 +166,7 @@ def main():
                 dw['wet'].polygon(pts_px(g), fill=255)
             elif closed and (nat in ('water', 'bay')
                              or t.get('waterway') == 'riverbank'):
-                p = pts_px(g)
-                if water_real(p):
-                    dw['water'].polygon(p, fill=255)
-                else:
-                    skipped[0] += 1
+                dw['water'].polygon(pts_px(g), fill=255)
             elif closed and t.get('landuse') in ('residential', 'industrial',
                                                  'retail', 'commercial'):
                 dw['ind'].polygon(pts_px(g), fill=255)
@@ -193,11 +189,7 @@ def main():
                 if t.get('type') == 'multipolygon' and t.get('natural') == 'wetland':
                     dw['wet'].polygon(pts_px(g), fill=255)
                 elif t.get('type') == 'multipolygon' and t.get('natural') == 'water':
-                    p = pts_px(g)
-                    if water_real(p):
-                        dw['water'].polygon(p, fill=255)
-                    else:
-                        skipped[0] += 1
+                    dw['water'].polygon(pts_px(g), fill=255)
 
     def blend(color, mask, alpha):
         a = (np.asarray(mask).astype(np.float32) / 255.0 * alpha)[..., None]
@@ -210,7 +202,16 @@ def main():
     img = blend((40, 105, 50), m_wood, 0.40)
     img = blend((105, 140, 80), m_scrub, 0.30)
     img = blend((120, 135, 85), m_wet, 0.35)
-    img = blend((60, 130, 220), m_water, 0.35)
+    # вода = те же маски, что и на карте высот (классификация на 2049,
+    # уменьшение с покрытием BOX -> антиалиас без ступеней)
+    import island as _isl
+    _raw = np.load(os.path.join(ROOT, 'dem15360.npy')).astype(np.float32) / 100.0
+    _wm = _isl.water_all(2049, _raw)
+    _wcf = np.asarray(Image.fromarray((_wm * 255).astype(np.uint8))
+                      .resize((W, W), Image.BOX)).astype(np.float32) / 255.0
+    m_water = Image.fromarray((_wcf * 255).astype(np.uint8))
+    print(f'water cells (2049): {int(_wm.sum())}')
+    img = blend((60, 130, 220), m_water, 0.55)
     img = blend((150, 150, 150), m_rail, 0.9)
     for col, key, a in (((255, 90, 90), 'major', 0.95), ((255, 190, 70), 'street', 0.95),
                         ((255, 240, 160), 'minor', 0.9), ((215, 215, 215), 'path', 0.8)):
@@ -218,16 +219,14 @@ def main():
     img = blend((240, 185, 120), m_bld, 0.95)
 
     if island:
-        import island as isl
-        raw = np.load(os.path.join(ROOT, 'dem15360.npy')).astype(np.float32) / 100.0
-        land, inland, sea, cand = isl.masks(1536, raw)
-        a = sea.astype(np.float32)[..., None] * 0.88
+        # суша/море: маска 2049 -> покрытие BOX (дробный край, без ступеней)
+        _, _, _, cand2 = _isl.masks(2049, _raw)
+        cand_c = np.asarray(Image.fromarray((cand2 * 255).astype(np.uint8))
+                            .resize((W, W), Image.BOX)).astype(np.float32) / 255.0
+        a = ((1.0 - cand_c) * 0.88)[..., None]
         arr = np.asarray(img).astype(np.float32)
         arr = arr * (1 - a) + np.array([26, 62, 118], np.float32) * a
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
-        # внутриостровная вода без OSM-полигона (разрывы Ладоги/каналов)
-        gap = inland & ~(np.asarray(m_water) > 127)
-        img = blend((70, 130, 200), Image.fromarray((gap * 255).astype(np.uint8)), 0.55)
 
     # --- overlays ---
     dr = ImageDraw.Draw(img)
@@ -294,13 +293,7 @@ def main():
     dr.text((20 + sb + 8, W - 44), '1 км', font=f, fill=(255, 255, 255),
             stroke_width=2, stroke_fill=(0, 0, 0))
 
-    # где стоит здание — там не вода (грубые полигоны не заходят в город)
-    import island as _isl
-    _b = _isl.building_mask(W)
-    _w = (np.asarray(m_water) > 127) & ~_b
-    m_water = Image.fromarray((_w * 255).astype(np.uint8))
-
-    print(f'satellite filter: skipped {skipped[0]} dry/land water polygons')
+    # same water as the heightmap -- already blended above; keep the stat
     out = os.path.join(ROOT, 'data',
                        'preview_island.png' if island else 'preview.png')
     img.save(out, optimize=True)
