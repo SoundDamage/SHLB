@@ -61,6 +61,7 @@ def base_image():
     mp = max(0, mp)
     esri = esri.crop((mp, mp, esri.width - mp, esri.height - mp))
     esri = esri.resize((W, W), Image.LANCZOS)
+    era = np.asarray(esri).astype(np.float32)
     dem = np.load(os.path.join(ROOT, 'dem15360.npy')).astype(np.float32) / 100.0
     dem_img = Image.fromarray(np.clip(dem * 4, 0, 255).astype(np.uint8))
     dem_up = np.asarray(dem_img.resize((W, W), Image.BILINEAR)).astype(np.float32) / 4.0
@@ -68,9 +69,9 @@ def base_image():
     dem_up = np.apply_along_axis(lambda r: np.convolve(r, k, 'same'), 0, dem_up)
     dem_up = np.apply_along_axis(lambda r: np.convolve(r, k, 'same'), 1, dem_up)
     hs = hillshade(dem_up)
-    arr = np.asarray(esri).astype(np.float32)
+    arr = era.copy()
     arr *= (0.70 + 0.60 * hs)[..., None]
-    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)), dem_up
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)), dem_up, era
 
 
 def water_masks(dem_up):
@@ -93,19 +94,40 @@ def island_ring_mask():
     yy, xx = np.mgrid[0:W, 0:W].astype(np.float32)
     X, Z = xx * M, yy * M
     th = np.arctan2(Z - cz, X - cx)
-    rlim = (5800 + 500 * np.sin(2 * th + 0.7) + 300 * np.sin(3 * th - 1.1)
-            + 400 * np.sin(5 * th + 2.0) + 250 * np.sin(7 * th - 0.5))
+    # фрактальная береговая линия: 14 гармоник (2..43 оборота) —
+    # крупные заливы, средние мысы, мелкие бухты; нормировка к ±14%
+    terms = ((2, 620, 0.7), (3, 430, -1.1), (5, 340, 2.0), (7, 260, -0.5),
+             (11, 170, 1.9), (13, 130, -2.4), (17, 100, 0.3), (19, 85, 2.7),
+             (23, 65, -1.2), (29, 50, 2.2), (31, 40, -0.8), (37, 30, 1.4),
+             (41, 22, -2.9), (43, 16, 0.9))
+    smax = float(sum(a for _, a, _ in terms))
+    s = np.zeros_like(th)
+    for k, a, p in terms:
+        s += a * np.sin(k * th + p)
+    rlim = 6000 * (1 + 0.14 * s / smax)
     # локальная выпуклость к Ладожскому мосту: берём участок с запасом
     bx, bz = geo.latlon_to_xz(BRIDGE_LAT, BRIDGE_LON)
     th0 = math.atan2(bz - cz, bx - cx)
     dth = np.arctan2(np.sin(th - th0), np.cos(th - th0))
-    rlim = rlim + 1700 * np.exp(-(dth / 0.60) ** 2)
+    rlim = rlim + 1200 * np.exp(-(dth / 0.60) ** 2)
     return np.hypot(X - cx, Z - cz) < rlim
 
 
 def main():
     island = 'island' in sys.argv
-    img, dem_up = base_image()
+    img, dem_up, era = base_image()
+
+    def water_real(pts):
+        """Спутниковая проверка: под полигоном воды должно быть темно.
+        Яркость > 105 = суша/теплицы/засохший пруд -> не рисуем как воду."""
+        m = Image.new('L', (W, W), 0)
+        ImageDraw.Draw(m).polygon(pts, fill=255)
+        ys, xs = np.nonzero(np.asarray(m) > 127)
+        if xs.size < 15:
+            return True
+        return float(era[ys, xs].mean()) <= 105
+
+    skipped = [0]
 
     # --- vector layers ---
     def new_mask():
@@ -142,10 +164,13 @@ def main():
             nat = t.get('natural')
             if closed and nat == 'wetland':
                 dw['wet'].polygon(pts_px(g), fill=255)
-            elif closed and nat in ('water', 'bay'):
-                dw['water'].polygon(pts_px(g), fill=255)
-            elif closed and t.get('waterway') == 'riverbank':
-                dw['water'].polygon(pts_px(g), fill=255)
+            elif closed and (nat in ('water', 'bay')
+                             or t.get('waterway') == 'riverbank'):
+                p = pts_px(g)
+                if water_real(p):
+                    dw['water'].polygon(p, fill=255)
+                else:
+                    skipped[0] += 1
             elif closed and t.get('landuse') in ('residential', 'industrial',
                                                  'retail', 'commercial'):
                 dw['ind'].polygon(pts_px(g), fill=255)
@@ -168,7 +193,11 @@ def main():
                 if t.get('type') == 'multipolygon' and t.get('natural') == 'wetland':
                     dw['wet'].polygon(pts_px(g), fill=255)
                 elif t.get('type') == 'multipolygon' and t.get('natural') == 'water':
-                    dw['water'].polygon(pts_px(g), fill=255)
+                    p = pts_px(g)
+                    if water_real(p):
+                        dw['water'].polygon(p, fill=255)
+                    else:
+                        skipped[0] += 1
 
     def blend(color, mask, alpha):
         a = (np.asarray(mask).astype(np.float32) / 255.0 * alpha)[..., None]
@@ -194,7 +223,9 @@ def main():
         # land inside the ring, excluding OSM water and flat water
         wmask = np.asarray(m_water) > 127
         land = inside & (~wmask) & (~flat_water)
-        sea = ~land & (~wmask)          # open sea: outside ring or flat water
+        # море: всё вне острова + плоская вода без OSM-полигона (озеро/устья),
+        # реки с полигоном внутри остаются синими
+        sea = (~inside) | (inside & flat_water & (~wmask))
         a = sea.astype(np.float32)[..., None] * 0.88
         arr = np.asarray(img).astype(np.float32)
         arr = arr * (1 - a) + np.array([26, 62, 118], np.float32) * a
@@ -265,6 +296,7 @@ def main():
     dr.text((20 + sb + 8, W - 44), '1 км', font=f, fill=(255, 255, 255),
             stroke_width=2, stroke_fill=(0, 0, 0))
 
+    print(f'satellite filter: skipped {skipped[0]} dry/land water polygons')
     out = os.path.join(ROOT, 'data',
                        'preview_island.png' if island else 'preview.png')
     img.save(out, optimize=True)
