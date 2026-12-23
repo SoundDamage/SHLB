@@ -57,20 +57,24 @@ def main():
     # resolve node refs for ways/relations that carry `nodes` (town file style)
     nodes = {e['id']: (e['lon'], e['lat']) for e in by_id.values()
              if e['type'] == 'node'}
-    out = []
+    # pass 1: resolve every way's geometry from its node refs
     for e in by_id.values():
         if e['type'] in ('way', 'relation') and 'geometry' not in e and 'nodes' in e:
             pts = [nodes[n] for n in e['nodes'] if n in nodes]
             if e['type'] == 'way' and len(pts) >= 2:
                 e['geometry'] = [{'lon': p[0], 'lat': p[1]} for p in pts]
             e.pop('nodes', None)
+
+    # pass 2: copy member geometry into relations (ways are all resolved now)
+    for e in by_id.values():
         if e['type'] == 'relation' and 'members' in e:
             for m in e['members']:
                 if m.get('type') == 'way' and 'geometry' not in m and 'ref' in m:
                     w = by_id.get(('way', m['ref']))
                     if w and 'geometry' in w:
                         m['geometry'] = w['geometry']
-        out.append(e)
+
+    out = list(by_id.values())
 
     os.makedirs(os.path.join(ROOT, 'data'), exist_ok=True)
     dst = os.path.join(ROOT, 'data', 'osm_merged.json.gz')
