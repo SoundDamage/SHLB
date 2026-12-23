@@ -136,8 +136,24 @@ def dem():
           a.min() > -1500 and a.max() < 8000, f'{a.min()}..{a.max()} cm')
 
 
+def heights():
+    print('[heights]')
+    p = os.path.join(ROOT, 'data', 'heightmap.npy')
+    if not os.path.exists(p):
+        check('heightmap exists', False); return
+    import numpy as np
+    a = np.load(p)
+    check('shape 2049x2049 float32', a.shape == (2049, 2049) and a.dtype == np.float32,
+          f'{a.shape} {a.dtype}')
+    check('finite everywhere', bool(np.isfinite(a).all()))
+    check('sea reaches -6.5 m or deeper', float(a.min()) <= -6.5, f'{a.min():.2f}')
+    check('peaks below 90 m', float(a.max()) < 90, f'{a.max():.1f}')
+    pos = a[a > 0]
+    check('dry land above 0.15 m', float(pos.min()) >= 0.15, f'{pos.min():.2f}')
+
+
 if __name__ == '__main__':
-    grid(); projection(); tile_crop(); catalog(); osm_data(); dem()
+    grid(); projection(); tile_crop(); catalog(); osm_data(); dem(); heights()
     print()
     if fails:
         print(f'SELFCHECK FAILED: {len(fails)} ->', ', '.join(fails))
